@@ -71,14 +71,29 @@ def load_history_titles() -> list[str]:
 
 
 
+# 纯链接/无实质正文推文识别：去掉 URL 与分隔标点后不足 10 字。
+# 借鉴 AIHOT「X 帖子无正文或只含链接时不调用写作/翻译模型」。
+# 当前仅用于计数观测，不参与过滤：真实出现率未实测，跑满 3 期再决定是否启用。
+_URL_TOKEN_RE = re.compile(r"https?://\S+|www\.\S+")
+_LINK_FILLER_RE = re.compile(r"[\s@\-—|·、,，.。:：;；!！?？()（）\[\]{}<>\"'“”‘’]+")
+
+
+def _is_link_only_tweet(item: NewsItem) -> bool:
+    """推文正文是否只有链接（或链接加标点），没有可写摘要的实质文字。"""
+    text = _URL_TOKEN_RE.sub("", item.content or "")
+    text = _LINK_FILLER_RE.sub("", text)
+    return len(text) < 10
+
+
 def _prescreen_items(items: list[NewsItem]) -> list[NewsItem]:
     """
-    规则预筛：在配额制之前执行，零成本过滤低质量内容。
+    规则预筛：零成本过滤低质量内容。
 
     规则：
     1. 正文 < 10 字 → 丢弃（空/垃圾内容）
     2. Twitter 间去重：不同 Twitter 源但标题相似的推文，只留 1 条
     3. 来源类型标记（用于后续的按类配额）
+    4. Twitter 纯链接/无正文推文计数观测（暂不剔除，待 3 期数据标定）
     """
     if not items:
         return items
@@ -116,6 +131,12 @@ def _prescreen_items(items: list[NewsItem]) -> list[NewsItem]:
             non_twitter.append(it)
 
     if twitter_items:
+        # 纯观测：真实数据里纯链接推文出现率尚未实测，先计数不剔除。
+        # 跑满 3 期后按日志决定是否需要启用过滤，避免「为改而改」。
+        link_only = sum(1 for it in twitter_items if _is_link_only_tweet(it))
+        log.info("  -> 观测: Twitter 待精选 %d 条，其中纯链接/无正文 %d 条（暂不剔除）",
+                 len(twitter_items), link_only)
+
         unique_tweets = []
         seen_titles = set()
         # 按正文长度排序，保留最长的（信息量最大的）

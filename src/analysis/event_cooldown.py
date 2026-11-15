@@ -95,7 +95,11 @@ def _history_keys(history_items) -> set[str]:
 
 
 def build_source_counts(clean_items) -> dict:
-    """按链接与标题建立去重阶段统计的来源数索引，避免污染最终条目字段。"""
+    """按链接与标题建立去重阶段统计的来源数索引，避免污染最终条目字段。
+
+    Twitter 精选发生在 AI 分析阶段、语义去重之后，被精选淘汰的推文仍在此索引内，
+    因此低价值推文天然只贡献「多源证据」而不单独展示，无需另建 hot_signal 通道。
+    """
     index: dict[str, int] = {}
     for ci in clean_items or []:
         try:
@@ -114,6 +118,30 @@ def build_source_counts(clean_items) -> dict:
     return index
 
 
+def _exception_stats(items: list[dict], source_counts: dict | None) -> dict:
+    """统计两个放行例外与来源数信号的真实触发情况，用于阈值标定。
+
+    纯观测，不参与任何处置判定。近 12 期真实简报里多源文本标注 0 条，
+    source_count 实测最大 3；在此之前不能凭构造样例认定「>=4 源」例外可用。
+    """
+    stats = {"items": len(items), "max_sources": 0, "official": 0,
+             "multi_source": 0, "text_annotation": 0}
+    for it in items:
+        n = _source_count(it, source_counts)
+        stats["max_sources"] = max(stats["max_sources"], n)
+        text = " ".join(str(it.get(k) or "")
+                        for k in ("title", "summary", "content", "footnote"))
+        if (_MULTI_SOURCE_COUNT_RE.search(text)
+                or _MULTI_SOURCE_LIST_RE.search(text)):
+            stats["text_annotation"] += 1
+        if ((it.get("source") or "").strip() in OFFICIAL_SOURCE_NAMES
+                and not _is_commentary(it.get("title") or "")):
+            stats["official"] += 1
+        if n >= config.EVENT_PROGRESS_MIN_SOURCES:
+            stats["multi_source"] += 1
+    return stats
+
+
 def apply_event_cooldown(display: list[dict], rest: list[dict],
                          history_items=None, days: int | None = None,
                          source_counts: dict | None = None):
@@ -122,6 +150,11 @@ def apply_event_cooldown(display: list[dict], rest: list[dict],
     返回 (display, rest)。只调整展示位置，不删除任何条目。
     """
     window = config.EVENT_COOLDOWN_DAYS if days is None else days
+    stats = _exception_stats(list(display) + list(rest), source_counts)
+    log.info("  事件冷却观测: 候选 %d 条 / 来源数最大 %d / 官方源例外 %d / >=%d 源例外 %d / 文本多源标注 %d",
+             stats["items"], stats["max_sources"], stats["official"],
+             config.EVENT_PROGRESS_MIN_SOURCES, stats["multi_source"],
+             stats["text_annotation"])
     if history_items is None:
         try:
             history_items = load_recent_items(days=window)

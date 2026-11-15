@@ -229,3 +229,24 @@ def test_days_window_forwarded(monkeypatch):
                         lambda days: calls.append(days) or [])
     EC.apply_event_cooldown([_item(CURRENT)], [], days=3)
     assert calls == [3]
+
+
+def test_exception_stats_counts_real_signals():
+    """观测要能区分结构化来源数与文本多源标注两类信号。"""
+    items = [
+        _item("A", link="https://e.com/a", source="OpenAI"),
+        _item("B", summary="该消息被 5 家来源报道"),
+        _item("C"),
+    ]
+    stats = EC._exception_stats(items, {"https://e.com/a": 3})
+    assert stats["items"] == 3
+    assert stats["max_sources"] == 5
+    assert stats["official"] == 1
+    assert stats["text_annotation"] == 1
+    assert stats["multi_source"] == 1
+
+
+def test_exception_stats_handles_empty_input():
+    assert EC._exception_stats([], None) == {
+        "items": 0, "max_sources": 0, "official": 0,
+        "multi_source": 0, "text_annotation": 0}
