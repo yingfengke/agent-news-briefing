@@ -29,9 +29,9 @@ from src.core.models import FilterReport, NewsItem
 from src.collect.collector import collect_all
 from src.dedupe import run_pipeline
 from src.analysis import call_ai_analysis, reset_parse_stats, _translate_english_titles
-from src.analysis.summarize import split_display_items, build_briefs, apply_entity_quota
-from src.analysis.event_cluster import annotate_progress, apply_event_quota
-from src.analysis.event_cooldown import apply_event_cooldown, build_source_counts
+from src.analysis.summarize import split_for_briefing, build_briefs
+from src.analysis.event_cluster import annotate_progress
+from src.analysis.event_cooldown import build_source_counts
 from src.analysis.context import load_history_records
 from src.analysis.postprocess import (
     _append_parsed_items, _build_fallback_items, _apply_fallback_scores,
@@ -238,19 +238,9 @@ def _run_main():
     scored = sum(1 for it in final_items if it.get("score", 0) > 0)
     log.info("  评分分布: %d/%d 条有评分", scored, len(final_items))
 
-    # ---- 拆分正文与简讯（超出正文上限的条目不丢弃，压缩后单独展示） ----
-    display_items, brief_items = split_display_items(final_items)
-    source_counts = build_source_counts(clean_items)
-    try:
-        display_items, brief_items = apply_event_cooldown(
-            display_items, brief_items, source_counts=source_counts)
-    except Exception as e:
-        log.warning("  事件冷却跳过: %s", e)
-    brief_before = len(brief_items)
-    display_items, brief_items = apply_entity_quota(display_items, brief_items)
-    display_items, brief_items = apply_event_quota(display_items, brief_items)
-    if len(brief_items) > brief_before:
-        log.info("  同事件配额: %d 条同型号新闻转入简讯", len(brief_items) - brief_before)
+    # ---- 拆分正文与简讯（仅在条目数超过正文上限时启动分流） ----
+    display_items, brief_items = split_for_briefing(
+        final_items, source_counts=build_source_counts(clean_items))
     if brief_items:
         log.info("  AI 输出 %d 条 -> 正文 %d 条 + 简讯 %d 条",
                  len(final_items), len(display_items), len(brief_items))

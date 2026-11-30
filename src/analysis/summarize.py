@@ -1,31 +1,34 @@
-"""summarize.py - 正文与简讯的拆分，以及简讯压缩。
+"""summarize.py - 正文与简讯的拆分，以及简讯降级。
 
 设计：模型输出多少条就保留多少条，不做丢弃式截断。
   1. 正文展示条数有上限（config.MAX_NEWS_ITEMS）；
-  2. 超出上限的条目按「优先让出名额」规则挤出正文——「其他动态」分类
-     先让位，由待展示区里分数更高的非其他动态条目替补；
-  3. 未进正文的条目交给轻量模型压成一句话简讯，单独成区块展示。
+  2. 只有条目数超过上限时才启动分流：超出部分按「其他动态先让位」规则
+     挤出正文，再经同型号/同事件配额与跨期冷却调整；
+  3. 未进正文的条目降级为「标题 + 分析」简讯：直接复用正文卡片的
+     analysis 段落，不做字数截断，也不调用模型。
 
-轻量模型调用是 best-effort：超时、限流、返回格式错误一律降级为
-「摘要截断」，绝不阻断简报生成。
+条目数未超过上限时不产生简讯，避免正文被配额/冷却规则抽走。
 """
-import json
-import re
-import socket
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
-
 from src import config
 from src.core.logger import get_logger
-from src.core.http_utils import http_error_detail
 from src.core.entities import primary_key
 
 log = get_logger("analysis.summarize")
 
 OTHER_CATEGORY = "其他动态"
-_BRIEF_MAX_CHARS = 40
 # 同一产品/型号在正文最多保留条数；超出部分转入简讯（不删除）
 SAME_EVENT_MAX_IN_BODY = 2
+
+
+def overflow_enabled(total: int, limit: int | None = None) -> bool:
+    """条目数超过正文上限时才需要分流与降级。
+
+    未超过上限时 split_display_items 已返回「全部入正文、无待展示区」，
+    若仍执行冷却/配额，会把正文条目移入简讯且无处补位，出现「不足上限
+    也有更多要闻」。
+    """
+    limit = config.MAX_NEWS_ITEMS if limit is None else limit
+    return total > limit
 
 
 def _score(item) -> float:
@@ -114,132 +117,60 @@ def apply_entity_quota(display: list[dict], rest: list[dict],
     return kept, overflow
 
 
-def _fallback_brief(item: dict) -> str:
-    """本地兜底简讯：取摘要首句，控制在 60 字内。"""
-    text = (item.get("summary") or item.get("content") or "").strip()
-    if not text:
-        return ""
-    first = re.split(r"[。！？\n]", text)[0].strip() or text
-    return first[:60] + ("…" if len(first) > 60 else "")
+def split_for_briefing(items: list[dict], history_items=None,
+                       source_counts=None):
+    """按正文上限拆分正文与简讯；未超上限时不触发任何降级。
 
+    超上限时才依次执行跨期冷却、同型号配额、同事件配额。各步骤失败
+    都退回上一步结果，不阻断简报生成；未超上限时冷却/配额一律不跑，
+    避免正文条目被抽走却无处补位。
+    """
+    display, rest = split_display_items(items)
+    if not overflow_enabled(len(items)):
+        return display, rest
 
-def _build_prompt(items: list[dict]) -> str:
-    lines = [
-        "把下列每条新闻压缩成一句中文简讯，每条不超过 40 字。",
-        "要求：只陈述事实（主体 + 动作 + 关键结论），不要评论、不要链接、不要编号。",
-        "输出 JSON 数组，元素形如 {\"i\": 序号, \"b\": \"简讯\"}，不要输出其他内容。",
-        "",
-    ]
-    for i, it in enumerate(items, 1):
-        title = (it.get("title") or "").strip()
-        summary = (it.get("summary") or "").strip()[:180]
-        lines.append(f"{i}. {title}｜{summary}")
-    return "\n".join(lines)
-
-
-def _call_model(prompt: str, model: str) -> list[str]:
-    """调用轻量模型，返回按序排列的简讯列表；调用失败抛异常由上层兜底。"""
-    url = f"{config.API_BASE_URL.rstrip('/')}/v1/chat/completions"
-    payload = json.dumps({
-        "model": model,
-        "messages": [
-            {"role": "system", "content": "你是一个新闻摘要压缩助手，只输出 JSON。"},
-            {"role": "user", "content": prompt},
-        ],
-        "temperature": 0.2,
-        "max_tokens": 1500,
-    }).encode("utf-8")
-    req = Request(url, data=payload, headers={
-        "Authorization": f"Bearer {config.API_KEY}",
-        "Content-Type": "application/json",
-        "User-Agent": "Mozilla/5.0 (compatible; BriefingBot/2.0)",
-    })
-    with urlopen(req, timeout=config.SUMMARY_TIMEOUT) as resp:
-        result = json.loads(resp.read().decode("utf-8"))
-    content = (result["choices"][0]["message"].get("content") or "").strip()
-
-    match = re.search(r"\[[\s\S]*\]", content)
-    if not match:
-        raise ValueError(f"简讯返回非 JSON 数组: {content[:80]}")
-    parsed = json.loads(match.group(0))
-
-    briefs = [""] * 100
-    for entry in parsed:
-        if not isinstance(entry, dict):
-            continue
-        try:
-            i = int(entry.get("i"))
-            b = str(entry.get("b") or "").strip()
-        except (TypeError, ValueError):
-            continue
-        if 1 <= i <= len(briefs) and b:
-            briefs[i - 1] = b[:_BRIEF_MAX_CHARS * 2]
-    return briefs
-
-
-def _try_compress(prompt: str, model: str, expected: int) -> list[str] | None:
-    """尝试用一个模型压缩简讯；失败返回 None，由调用方决定下一档。"""
     try:
-        briefs = _call_model(prompt, model)[:expected]
-        filled = sum(1 for b in briefs if b)
-        if filled == 0:
-            log.warning("  %s 未返回有效简讯", model)
-            return None
-        log.info("  简讯压缩: %d 条 -> %d 条成功 (%s)", expected, filled, model)
-        return briefs
-    except (HTTPError, URLError, socket.timeout, TimeoutError, ValueError,
-            KeyError, json.JSONDecodeError) as e:
-        log.warning("  简讯压缩失败 (%s) [%s]", http_error_detail(e), model)
+        from src.analysis.event_cooldown import apply_event_cooldown
+        display, rest = apply_event_cooldown(
+            display, rest, history_items=history_items,
+            source_counts=source_counts)
     except Exception as e:
-        log.warning("  简讯压缩异常 (%s) [%s]", http_error_detail(e), model)
-    return None
+        log.warning("  事件冷却跳过: %s", e)
+
+    display, rest = apply_entity_quota(display, rest)
+
+    try:
+        from src.analysis.event_cluster import apply_event_quota
+        display, rest = apply_event_quota(display, rest)
+    except Exception as e:
+        log.warning("  事件簇配额跳过: %s", e)
+    return display, rest
 
 
-def build_briefs(items: list[dict], model: str | None = None,
-                 max_items: int | None = None) -> list[dict]:
-    """把未进正文的条目压缩为简讯列表。
+def _brief_text(item: dict) -> str:
+    """简讯正文：优先复用正文卡片的 analysis 段落。
 
-    返回 [{"title", "brief", "link"}]；任何一步失败都退回本地截断摘要，
-    保证调用方拿到的永远是可用数据。
+    analysis 在卡片里是独立的「分析」段落，渲染方式与 summary 不同，
+    内容比摘要更凝练；缺失时退回摘要全文，不做字数截断。
+    """
+    analysis = (item.get("analysis") or "").strip()
+    if analysis:
+        return analysis
+    return (item.get("summary") or item.get("content") or "").strip()
 
-    压缩模型按顺序尝试：配置的轻量模型 → 主模型。轻量模型多为免费额度，
-    受限时整批会失败；此时用主模型兜一层，避免全部退化成 60 字截断。
+
+def build_briefs(items: list[dict], max_items: int | None = None) -> list[dict]:
+    """把未进正文的条目降级为「标题 + 分析」简讯。
+
+    返回 [{"title", "brief", "link"}]。不再调用模型、不再按字数截断：
+    正文卡片已有 analysis 时直接复用，降级结果比摘要截断更完整。
     """
     if not items:
         return []
 
     cap = config.BRIEF_MAX_ITEMS if max_items is None else max_items
-    selected = items[:cap]
-    briefs: list[str] = []
-
-    model_name = model or config.SUMMARY_MODEL_NAME
-    if not config.API_KEY:
-        log.warning("  未配置 API_KEY，%d 条简讯无法压缩（未发起模型调用），改用本地截断",
-                    len(selected))
-    elif not model_name:
-        log.warning("  未配置简讯模型，%d 条简讯改用本地截断（未发起模型调用）", len(selected))
-    else:
-        prompt = _build_prompt(selected)
-        candidates = [model_name, config.MODEL_NAME]
-        tried = []
-        log.info("  简讯压缩开始：%d 条 → 模型 %s", len(selected), model_name)
-        for candidate in candidates:
-            if not candidate or candidate in tried:
-                continue
-            tried.append(candidate)
-            result = _try_compress(prompt, candidate, len(selected))
-            if result is not None:
-                briefs = result
-                break
-        if not briefs:
-            log.warning("  简讯压缩全部失败，%d 条改用本地摘要截断", len(selected))
-
-    result = []
-    for i, it in enumerate(selected):
-        brief = briefs[i] if i < len(briefs) else ""
-        result.append({
-            "title": (it.get("title") or "").strip(),
-            "brief": brief or _fallback_brief(it),
-            "link": (it.get("link") or it.get("url") or "").strip(),
-        })
-    return result
+    return [{
+        "title": (it.get("title") or "").strip(),
+        "brief": _brief_text(it),
+        "link": (it.get("link") or it.get("url") or "").strip(),
+    } for it in items[:cap]]

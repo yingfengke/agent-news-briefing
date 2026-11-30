@@ -89,7 +89,6 @@ def main() -> int:
 
     chat_models = [
         ("主模型", config.MODEL_NAME),
-        ("简讯压缩", config.SUMMARY_MODEL_NAME),
         ("Twitter 精选", config.TWITTER_FILTER_MODEL_NAME),
     ]
     fallback = getattr(config, "FALLBACK_MODEL_NAME", "")

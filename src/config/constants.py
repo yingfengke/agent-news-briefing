@@ -104,13 +104,7 @@ EVENT_PROGRESS_MIN_SOURCES = 4
 
 # 正文条数上限：超出部分不丢弃，压缩为简讯后单独展示
 BRIEF_MAX_ITEMS = 24
-# 简讯压缩用的轻量模型（与主模型分开计费，失败时本地截断兜底）
-# 用 or 而非 getenv 默认值：Secrets 未配置时环境变量为空串，需回落到默认模型。
-# 必须选非推理模型：Qwen3.5-4B 这类会先输出大段思考（实测 40s / 2100 token），
-# 把 max_tokens 吃光后 JSON 为空，简讯整批退化成 60 字截断。
-SUMMARY_MODEL_NAME = os.getenv("SUMMARY_MODEL_NAME") or "THUDM/GLM-4-9B-0414"
-SUMMARY_TIMEOUT = 90
-# Twitter 精选用的轻量模型。同样避开推理模型：Z1 系列思考会占满 max_tokens=128，
+# Twitter 精选用的轻量模型。避开推理模型：Z1 系列思考会占满 max_tokens=128，
 # 拿不到编号只能回退前 3 条。
 TWITTER_FILTER_MODEL_NAME = (os.getenv("TWITTER_FILTER_MODEL_NAME")
                              or "THUDM/GLM-4-9B-0414")

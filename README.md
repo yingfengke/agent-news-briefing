@@ -34,7 +34,7 @@ AI 分析层 (src/analysis/)
   ├─ 主模型 deepseek-flash（DeepSeek 官方 API，显式关闭 thinking）
   ├─ 评分按三步决策树：定基础档 → 升降档 → 档内微调（0-5 分）
   └─ 生成 HTML + 分类邮件 + RSS Feed
-       ↓ 正文 18 条 + 简讯（超出部分由轻量模型压成一句话；同一事件正文最多 2 条）
+       ↓ 正文最多 18 条 + 简讯（仅条目数超上限时产生；用标题 + 分析段落降级）
 GitHub Pages 自动部署（从 main branch 构建）
 ```
 
@@ -51,7 +51,7 @@ AI & Agent 开发者晨报
 Agent框架 (2条)
   ── [来源] 新闻卡片（评分 3.8）...
 ...
-📌 更多要闻（未进正文的条目，一句话简讯）
+📌 更多要闻（未进正文的条目，标题 + 分析）
 📊 今日深度分析（AI 生成趋势预判）
 🚀 本周热门学习项目（GitHub Trending）
 🎲 彩蛋角落（AI 冷知识 / 编程笑话）
@@ -87,8 +87,7 @@ GitHub: yingfengke/agent-news-briefing
 |:---|:---|:---|
 | `MODEL_NAME` | `deepseek-flash` | 主模型，当前指向 DeepSeek-V4.1-Flash-1017 |
 | `MODEL_BASE_URL` | `https://api.deepseek.com` | 主模型接入地址 |
-| `API_BASE_URL` | `https://api.siliconflow.cn` | 向量与轻量模型接入地址 |
-| `SUMMARY_MODEL_NAME` | `THUDM/GLM-4-9B-0414` | 简讯压缩模型 |
+| `API_BASE_URL` | `https://api.siliconflow.cn` | 向量与 Twitter 精选模型接入地址 |
 | `TWITTER_FILTER_MODEL_NAME` | `THUDM/GLM-4-9B-0414` | Twitter 精选模型 |
 | `EMBEDDING_MODEL` | `BAAI/bge-m3` | 语义去重向量模型 |
 | `FALLBACK_MODEL_NAME` | 空 | 兜底模型，默认不启用 |
@@ -194,7 +193,7 @@ python -m src.delivery.send_email
 │   │   ├── context.py     # 上下文预组装：历史排重/预筛/配额/截断
 │   │   ├── invoke.py       # 模型调用与重试（按接入点分发）
 │   │   ├── postprocess.py  # AI 输出后处理 + 降级兜底
-│   │   ├── summarize.py    # 正文/简讯拆分、简讯压缩、同事件配额
+│   │   ├── summarize.py    # 正文/简讯拆分、简讯降级、同事件配额
 │   │   ├── event_cluster.py # 事件级判定：跨天续报标注 + 簇配额
 │   │   ├── event_cooldown.py # 跨期事件冷却：命中转简讯 + 补位
 │   │   ├── json_parse.py   # JSON 解析（5 层兜底 + 截断抢救）
@@ -238,7 +237,7 @@ python -m src.delivery.send_email
 | 参数 | 值 |
 |:---|:---|
 | 主模型 | deepseek-flash（DeepSeek 官方 API，当前指向 V4.1-Flash-1017） |
-| 轻量模型 | THUDM/GLM-4-9B-0414（简讯压缩 / Twitter 精选） |
+| 轻量模型 | THUDM/GLM-4-9B-0414（Twitter 精选） |
 | Embedding 模型 | BAAI/bge-m3（1024 维） |
 | MinHash 阈值 | 0.8（128 perm，jieba 分词 + 词级 3-gram） |
 | 语义去重 | 候选召回 ≥0.65（bge-m3 余弦）+ 重排精判 ≥0.45；旧判定阈值 0.92 换模型后连续 4 期零命中，已改为召回门槛 |
@@ -250,7 +249,7 @@ python -m src.delivery.send_email
 | 推文处理 | 纯链接/无正文推文只计数观测、暂不剔除；低价值推文结构上由 `source_count` 承担多源证据（精选发生在语义去重之后），尚无真实运行实证 |
 | 白名单域名 | 50 个 |
 | 黑名单域名 | 7 个 |
-| 正文条数 | 18 条（同一型号最多 2 条，超出转入简讯） |
+| 正文条数 | 最多 18 条（仅条目数超上限时启动分流；同一型号最多 2 条） |
 | 简讯条数 | 最多 24 条 |
 | 每日语气（轮换） | 极简资讯 / 工程实战派 / 深度解读 / 极客观点 / 微博热搜 / 产品经理 |
 | 彩蛋库 | AI 冷知识 / 编程笑话，按日期确定性轮换，当前 80 条（数量以 `src/config/trivia.json` 为准） |
