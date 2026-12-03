@@ -119,6 +119,32 @@ def _endpoint_for(model_name: str):
             config.API_KEY, {})
 
 
+def _log_field_stats(items: list) -> None:
+    """输出字段完整度统计（只打数量与长度，不落正文）：用于定位
+    「模型未给字段」与「解析丢失字段」两类问题，单行成本。"""
+    if not isinstance(items, list) or not items:
+        return
+    total = len(items)
+    try:
+        def _filled(key):
+            return sum(1 for it in items
+                       if isinstance(it, dict) and str(it.get(key) or "").strip())
+
+        def _avg_len(key):
+            vals = [len(str(it.get(key) or "").strip()) for it in items
+                    if isinstance(it, dict) and str(it.get(key) or "").strip()]
+            return sum(vals) / len(vals) if vals else 0
+
+        log.info("  字段完整度: summary %d/%d(均%.0f字) | analysis %d/%d(均%.0f字) | tags %d/%d",
+                 _filled("summary"), total, _avg_len("summary"),
+                 _filled("analysis"), total, _avg_len("analysis"),
+                 _filled("tags"), total)
+        if _filled("analysis") == 0:
+            log.warning("  模型未返回任何 analysis 字段，卡片附加点评将为空")
+    except Exception as e:
+        log.debug("字段统计失败: %s", e)
+
+
 def _try_model(url: str, system_prompt: str, user_content: str,
                model_name: str, max_retries: int, est_tokens: int,
                api_key: str | None = None, extra_payload: dict | None = None):
@@ -193,6 +219,7 @@ def _try_model(url: str, system_prompt: str, user_content: str,
 
             news_count = len(parsed.get("news", []))
             log.info("  -> AI 筛选: %d 条新闻", news_count)
+            _log_field_stats(parsed.get("news", []))
             stats = _json_parse_stats
             if stats["total"] > 0:
                 direct_pct = stats["direct_ok"] / stats["total"] * 100
