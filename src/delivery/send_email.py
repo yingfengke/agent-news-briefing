@@ -96,8 +96,10 @@ def send():
         f.write(plain_text)
     log.info("已生成纯文本备份 (%d 字符)", len(plain_text))
 
-    # 主题
-    today = datetime.now()
+    # 邮件主题日期必须用北京时间实际执行日。
+    # datetime.now() 在 Actions runner（UTC）上取到 UTC 日期，凌晨执行时比 BJT 少一天，
+    # 导致「12-03 凌晨发出的邮件主题写 12-02」。统一走 config.now_bjt()。
+    today = config.now_bjt()
     subject = f"【AI Agent 晨报】{today.year}年{today.month:02d}月{today.day:02d}日"
 
     # multipart/alternative 邮件
