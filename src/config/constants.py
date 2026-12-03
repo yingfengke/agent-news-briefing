@@ -77,6 +77,11 @@ EMBEDDING_CACHE_FILE = os.path.join(BASE_DIR, ".embedding_cache.json")
 # 同日重跑复用缓存：保存「已去重、未过 AI」的原始数据池，
 # 重跑时直接加载并跳过采集+去重（位于 web/ 下，被 *.json gitignore 忽略）。
 RAW_CACHE_FILE = os.path.join(BASE_DIR, "web", ".raw_pool_cache.json")
+# 任务归属日台账：按归属日记录是否已成功调用 AI，防止同归属日重复触发重复扣费。
+# 与去重库同机制：不入库，靠 Actions Cache 持久化。
+RUN_LEDGER_FILE = os.path.join(BASE_DIR, "web", ".briefing_runs.json")
+# 拦截标记：本次触发被归属日判重跳过时写入，供 workflow 跳过发邮件/提交步骤
+SKIP_MARKER_FILE = os.path.join(BASE_DIR, "web", ".briefing_skipped.json")
 
 # 可信度过滤
 CREDIBILITY_SCORE_THRESHOLD = 0.40  # 低于此阈值直接丢弃

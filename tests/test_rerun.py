@@ -67,13 +67,15 @@ def test_is_rerun_github_attempt(tmp_path, monkeypatch):
     assert is_rerun() is True
 
 
-def test_is_rerun_date_based(tmp_path, monkeypatch):
+def test_is_rerun_ignores_html_date(tmp_path, monkeypatch):
+    # 归属日判重已移交 task_guard 台账；网页执行日不再作为重跑信号，
+    # 否则延迟跨日执行会把新任务误判为重跑并复用旧缓存。
     today = config.now_bjt()
     p = _write_tmp_html(tmp_path, today.strftime("%Y"), today.strftime("%m"), today.strftime("%d"))
     monkeypatch.setattr(config, "HTML_FILE", str(p))
     monkeypatch.delenv("BRIEFING_RERUN", raising=False)
     monkeypatch.delenv("GITHUB_RUN_ATTEMPT", raising=False)
-    assert is_rerun() is True
+    assert is_rerun() is False
 
 
 def test_is_rerun_false_when_fresh(tmp_path, monkeypatch):

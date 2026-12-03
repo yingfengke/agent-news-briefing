@@ -43,6 +43,7 @@ from src.delivery.timefmt import _attach_published_at
 from src.collect.trending_fetcher import fetch_github_trending
 from src.core.logger import get_logger, log_structured, Timeline
 from src.core.history_titles import record_titles, clear_today_titles
+from src.core.task_guard import evaluate as evaluate_task, mark_done as mark_task_done
 from src.core.rerun import (
     is_rerun, clear_dedup_for_rerun, restore_dedup_backup,
     load_cached_clean_items, save_clean_items, _reset_html_news_data,
@@ -91,6 +92,14 @@ def _write_daily_summary(timeline_data: dict, **metrics) -> str:
 def _run_main():
     reset_parse_stats()
     tl = Timeline()
+
+    # ---- 归属日幂等拦截：同一归属日已成功执行过就不再调 AI（避免重复扣费） ----
+    task_date, skipped, reason = evaluate_task(trigger=os.getenv("TRIGGER_SOURCE", ""))
+    if skipped:
+        log.warning("本次触发被拦截：归属日 %s 已完成，未调用 AI、未覆盖网页。", task_date)
+        log.info("如需强制重跑，请在 workflow_dispatch 勾选 force（或设 BRIEFING_FORCE=1）。")
+        return
+
     # 上次重跑可能清空过 URL 去重库却再次失败：库缺失时先从快照恢复，避免跨天排重数据双失
     restore_dedup_backup()
     # 同日重跑检测：有缓存则直接复用去重后原始数据（跳过采集+去重）；
@@ -107,7 +116,7 @@ def _run_main():
                 remaining_items=clean_items,
             )
             _reset_html_news_data()  # 复用时不让历史标题去重吃掉同日数据
-            clear_today_titles()     # 同理清理近 N 天标题库里的当日记录
+            clear_today_titles(task_date)  # 同理清理近 N 天标题库里归属日的记录
             log.info("  同日重跑：复用已缓存原始数据 %d 条（跳过采集与去重）",
                      len(clean_items))
         else:
@@ -302,8 +311,11 @@ def _run_main():
     generate_rss_feed(final_items, daily_analysis, generated_at=generated_at)
     tl.mark("生成", "email_rss", "ok", f"{len(final_items)} 条")
 
-    # 记录当期全部推送内容（正文 + 简讯），供后续几天跨源同事件去重
-    record_titles(final_items)
+    # 记录当期全部推送内容（正文 + 简讯），按归属日归档供后续跨源同事件去重
+    record_titles(final_items, date_str=task_date)
+
+    # 标记归属日已完成：同归属日再次触发将被拦截，不再重复调用 AI
+    mark_task_done(task_date, trigger=os.getenv("TRIGGER_SOURCE", ""), ai=not ai_failed)
 
     # ---- 邮件已生成，由 workflow 步骤发送 ----
     log.info("")

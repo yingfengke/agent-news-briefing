@@ -49,9 +49,11 @@ def is_rerun() -> bool:
     判断本次是否为「同日重跑」。任一信号命中即视为重跑：
       1. GitHub Actions 对同一 workflow run 的「Re-run jobs」：
          GITHUB_RUN_ATTEMPT > 1
-      2. 显式开关：环境变量 BRIEFING_RERUN=1/true/yes
-         （本地调试，或手动重跑且首跑未落 HTML 时使用）
-      3. 已提交网页的生成日期是今天（今天已成功跑过一次）
+      2. 显式开关：环境变量 BRIEFING_RERUN=1/true/yes（本地调试）
+
+    不再用「网页生成日期是今天」判定：网页日期是实际执行日，
+    cron 延迟跨日后与任务归属日错位，会把新任务误判为重跑并复用旧缓存。
+    归属日的重复执行拦截统一由 task_guard 台账负责。
     """
     reasons = []
 
@@ -61,9 +63,6 @@ def is_rerun() -> bool:
 
     if os.getenv("BRIEFING_RERUN", "").lower() in ("1", "true", "yes"):
         reasons.append("BRIEFING_RERUN 已置位")
-
-    if _html_published_today():
-        reasons.append("已提交网页生成日期为今天（今天已跑过）")
 
     if reasons:
         log.warning("检测到同日重跑，将清空去重库以重新抓取：%s", "；".join(reasons))

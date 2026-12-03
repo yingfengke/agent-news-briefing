@@ -8,11 +8,28 @@ on:
   # 结论：延迟来自 Actions 排队，调 cron 只能小幅前移，不要指望准点执行。
   schedule:
     - cron: '30 22 * * *'
-  # 支持手动触发
+  # 支持手动触发：默认按触发当日归属；勾选 force 可忽略台账强制重跑
   workflow_dispatch:
+    inputs:
+      force:
+        description: '强制重跑（忽略归属日去重，会再次调用 AI 计费）'
+        required: false
+        type: boolean
+        default: false
+      task_date:
+        description: '指定任务归属日 YYYY-MM-DD（留空=按触发来源自动推算）'
+        required: false
+        type: string
+        default: ''
 
 permissions:
   contents: write
+
+# 同一时刻只允许一个简报 run：手动与自动撞车时后者排队，
+# 启动后读到前者已保存的归属日台账，从而跳过重复 AI 调用。
+concurrency:
+  group: daily-briefing
+  cancel-in-progress: false
 
 jobs:
   morning-briefing:
@@ -22,6 +39,10 @@ jobs:
     # 敏感项走 Secrets；非敏感项走 Variables（Settings -> Secrets and variables -> Actions）。
     # Variables 未配置时为空串，代码用 `os.getenv(X) or 默认值` 回落，不会把配置置空。
     env:
+      # ---- 触发来源与归属日控制（防同归属日重复调用 AI） ----
+      TRIGGER_SOURCE: ${{ github.event_name }}
+      BRIEFING_FORCE: ${{ inputs.force }}
+      TASK_DATE: ${{ inputs.task_date }}
       # ---- 密钥与个人信息（Secret） ----
       API_KEY: ${{ secrets.API_KEY }}
       MODEL_API_KEY: ${{ secrets.MODEL_API_KEY }}
@@ -90,6 +111,16 @@ jobs:
           restore-keys: |
             recent-titles-
 
+      # 恢复任务归属日台账（同归属日已跑过则跳过 AI，避免重复扣费）
+      - name: 恢复归属日台账缓存
+        uses: actions/cache@v6
+        id: run-ledger-cache
+        with:
+          path: web/.briefing_runs.json
+          key: briefing-runs-${{ github.run_id }}
+          restore-keys: |
+            briefing-runs-
+
       # ============================================================
       # 以下关键步骤使用 retry 机制：
       #   失败后重试，覆盖网络超时、API 限流、SMTP 临时故障等场景
@@ -105,6 +136,8 @@ jobs:
           command: python -m src.main
 
       - name: ② 发送邮件推送（失败自动重试）
+        # 归属日判重跳过时，邮件内容未重新生成，不得发旧邮件
+        if: ${{ hashFiles('web/.briefing_skipped.json') == '' }}
         uses: nick-fields/retry@v3
         with:
           timeout_minutes: 5
@@ -116,6 +149,7 @@ jobs:
       # Actions 服务器为 UTC，06:00 BJT 的提交时间戳为前日 22:00 UTC，
       # 会被记入"昨天"的格子——须显式设 TZ=Asia/Shanghai 使时间戳为 +0800。
       - name: ③ 提交并推送网页文件（标准 git push，贡献图计数）
+        if: ${{ hashFiles('web/.briefing_skipped.json') == '' }}
         env:
           TZ: Asia/Shanghai
           # 提交作者邮箱：复用发件邮箱 secret（须为 GitHub 账号已绑定邮箱）
@@ -147,3 +181,10 @@ jobs:
         with:
           path: web/.recent_titles.json
           key: recent-titles-${{ github.run_id }}
+
+      # 保存归属日台账（跳过本次时文件未变，保存旧缓存不影响判定）
+      - name: 保存归属日台账缓存
+        uses: actions/cache/save@v6
+        with:
+          path: web/.briefing_runs.json
+          key: briefing-runs-${{ github.run_id }}
